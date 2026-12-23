@@ -1,7 +1,8 @@
 // src/Scheduler.jsx
 import React, { useState, useEffect } from 'react';
-import { doc, getDoc, collection, getDocs, query, where, addDoc } from 'firebase/firestore';
+import { doc, getDoc, collection, getDocs } from 'firebase/firestore';
 import { db } from './firebase'; // Removed 'auth'
+import { BUFFER_MINS, TIME_TAKEN, fetchTakenSlots, overlapsWithBuffer, saveBooking } from './bookings';
 import emailjs from '@emailjs/browser';
 
 const Scheduler = () => {
@@ -21,6 +22,7 @@ const Scheduler = () => {
   const [selectedSlot, setSelectedSlot] = useState(null);
   const [isBooking, setIsBooking] = useState(false);
   const [bookingNotes, setBookingNotes] = useState(''); 
+  const [studentName, setStudentName] = useState('');
   const [studentEmail, setStudentEmail] = useState(''); // 🟢 NEW: Manual email state
   const [emailPrefs, setEmailPrefs] = useState({
     receipt: true,
@@ -30,7 +32,6 @@ const Scheduler = () => {
   });
 
   // --- CONFIGURATION ---
-  const BUFFER_MINS = 5;
   const MEETING_OPTIONS = {
     AMES: { duration: 25, label: 'AMES Meeting - 25m' },
     CAS: { duration: 30, label: 'CAS Interview - 30m' },
@@ -97,10 +98,7 @@ const Scheduler = () => {
     const fetchAndCalculate = async () => {
       setIsFetching(true);
       try {
-        const bookingsQuery = query(collection(db, 'bookings'), where('date', '==', selectedDate));
-        const bookingsSnap = await getDocs(bookingsQuery);
-        const dailyBookings = [];
-        bookingsSnap.forEach(d => dailyBookings.push(d.data()));
+        const takenSlots = await fetchTakenSlots(selectedDate);
 
         const docId = getAcademicYearDocId(selectedDate);
         let yearMapArray = calendarCache[docId];
@@ -168,14 +166,9 @@ const Scheduler = () => {
             if (slotDateTime > cutoffTime) {
               
               // 4. Overlap Check: Ensure the new meeting AND its 5-minute buffer fit
-              const isConflict = dailyBookings.some(booking => {
-                const bookedStart = booking.startMins;
-                const bookedEnd = booking.endMins + BUFFER_MINS; // Include the buffer in the blocked time
-                const newStart = currentStartMins;
-                const newEnd = meetingEndMins + BUFFER_MINS;
-
-                return (newStart < bookedEnd && newEnd > bookedStart);
-              });
+              const isConflict = takenSlots.some(slot =>
+                overlapsWithBuffer(slot, { startMins: currentStartMins, endMins: meetingEndMins })
+              );
 
               if (!isConflict) {
                 const blockLabel = getSchoolBlock(currentStartMins);
@@ -212,18 +205,24 @@ const Scheduler = () => {
 
  // --- SAVE BOOKING ---
  const submitBooking = async () => {
-  setIsBooking(true);
-
-  // 🟢 NEW: Require an email since they aren't logging in
-  if (!studentEmail || !studentEmail.includes('@')) {
-    alert("Please enter a valid email address so we can send your receipt.");
-    setIsBooking(false);
+  // They aren't logging in, so this is the only way to know who it is.
+  const name = studentName.trim().replace(/\s+/g, ' ');
+  const email = studentEmail.trim();
+  if (name.length < 2) {
+    alert("Please enter your first and last name.");
     return;
   }
+  // The same check the database makes.
+  if (!/^[^@ ]+@[^@ ]+[.][^@ ]+$/.test(email)) {
+    alert("Please enter a valid email address so we can send your receipt.");
+    return;
+  }
+  setIsBooking(true);
 
   const payload = {
-    studentUid: 'guest', // 🟢 NEW: No longer using Firebase UID
-    studentEmail: studentEmail, // 🟢 NEW: Using manual email state
+    studentUid: 'guest',
+    studentName: name,
+    studentEmail: email,
     meetingType: meetingType,
     date: selectedDate,
     dayCycle: dayCycle, 
@@ -237,17 +236,37 @@ const Scheduler = () => {
     status: 'confirmed'
   };
 
-  try {
-    // 1. Save the actual booking to your JSON database
-    await addDoc(collection(db, 'bookings'), payload);
+  const refreshTimes = () => {
+    const tempDate = selectedDate;
+    setSelectedDate('');
+    setTimeout(() => setSelectedDate(tempDate), 50);
+  };
 
-    // 2. Trigger the EmailJS Receipt
-    if (emailPrefs.receipt) {
+  try {
+    await saveBooking(payload);
+  } catch (error) {
+    console.error("Error saving booking:", error);
+    if (error.message === TIME_TAKEN) {
+      alert("Someone just booked that time. Please pick another one.");
+      setSelectedSlot(null);
+      refreshTimes();
+    } else {
+      alert("Your meeting was NOT booked. Please try again.");
+    }
+    setIsBooking(false);
+    return;
+  }
+
+  // The meeting is saved by now, so a problem with the email must not say it isn't.
+  let receiptFailed = false;
+  if (emailPrefs.receipt) {
+    try {
       await emailjs.send(
         'service_zgelqce',     // <-- From EmailJS Services tab
         'template_zlacnbh',    // <-- From EmailJS Templates tab
         {
-          to_email: studentEmail, // 🟢 NEW: Using manual email state
+          to_email: email,
+          student_name: name,
           meeting_type: MEETING_OPTIONS[meetingType].label,
           date: selectedDate,
           day_cycle: dayCycle,
@@ -257,28 +276,29 @@ const Scheduler = () => {
         },
         'cT8kGbRn8OIQpCvPm'      // <-- From EmailJS Account > API Keys tab
       );
+    } catch (error) {
+      console.error("Error sending the receipt:", error);
+      receiptFailed = true;
     }
-
-    alert("🎉 Meeting booked successfully! Check your email for a receipt.");
-    
-    setSelectedSlot(null); 
-    setBookingNotes('');
-    setStudentEmail(''); // 🟢 NEW: Clear email input
-    const tempDate = selectedDate;
-    setSelectedDate('');
-    setTimeout(() => setSelectedDate(tempDate), 50);
-
-  } catch (error) {
-    console.error("Error saving booking or sending email:", error);
-    alert("Failed to process request. Please try again.");
   }
+
+  if (receiptFailed) alert("🎉 Your meeting is booked! The receipt email couldn't be sent, so please write down the time.");
+  else if (emailPrefs.receipt) alert("🎉 Meeting booked successfully! Check your email for a receipt.");
+  else alert("🎉 Meeting booked successfully!");
+
+  setSelectedSlot(null);
+  setBookingNotes('');
+  setStudentName('');
+  setStudentEmail('');
+  refreshTimes();
   setIsBooking(false);
 };
 
   const handleOpenModal = (slot) => {
     setSelectedSlot(slot);
     setBookingNotes(''); 
-    setStudentEmail(''); // 🟢 NEW: Clear email input when opening modal
+    setStudentName('');
+    setStudentEmail('');
   };
 
   const hasAvailability = Object.keys(availableSlots).length > 0;
@@ -304,13 +324,31 @@ const Scheduler = () => {
               <p className="text-lg font-black text-slate-800">{selectedSlot.rawTime}</p>
             </div>
 
-            {/* 🟢 NEW: Manual Email Input */}
             <div className="mb-4">
-              <label className="block text-sm font-bold text-slate-700 uppercase tracking-wide mb-2">
+              <label htmlFor="student-name" className="block text-sm font-bold text-slate-700 uppercase tracking-wide mb-2">
+                Your First and Last Name
+              </label>
+              <input
+                id="student-name"
+                type="text"
+                autoComplete="name"
+                maxLength={80}
+                value={studentName}
+                onChange={(e) => setStudentName(e.target.value)}
+                placeholder="First Last"
+                className="w-full p-3 border border-slate-300 rounded-lg text-sm text-slate-700 focus:outline-none focus:border-blue-600"
+                required
+              />
+            </div>
+
+            <div className="mb-4">
+              <label htmlFor="student-email" className="block text-sm font-bold text-slate-700 uppercase tracking-wide mb-2">
                 Your Email Address
               </label>
               <input 
+                id="student-email"
                 type="email" 
+                maxLength={120}
                 value={studentEmail}
                 onChange={(e) => setStudentEmail(e.target.value)}
                 placeholder="student@school.edu"
@@ -324,6 +362,7 @@ const Scheduler = () => {
                 Notes for Señor Scalici (Optional)
               </label>
               <textarea 
+                maxLength={2000}
                 value={bookingNotes}
                 onChange={(e) => setBookingNotes(e.target.value)}
                 placeholder="E.g., I had to schedule a different time, I uploaded my EE outline to ManageBAC..."

@@ -2,6 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { collection, getDocs, doc, updateDoc, addDoc, deleteDoc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../firebase'; 
+import { addMissingSlots, cancelBooking } from '../bookings';
 
 const AdminScheduler = () => {
   const [activeTab, setActiveTab] = useState('bookings'); // Default to bookings now
@@ -33,6 +34,14 @@ const AdminScheduler = () => {
   };
 
   const todayStr = getTodayStr();
+
+  // --- HELPER: WHO IT IS ---
+  // Meetings booked before the name box existed only have an email, so those
+  // use the name on that student's Sitio de Español account, if they have one.
+  const fullName = (student) => [student?.firstName, student?.lastName].filter(Boolean).join(' ').trim();
+  const nameFor = (booking) =>
+    booking.studentName ||
+    fullName(students.find(s => s.email && s.email.toLowerCase() === (booking.studentEmail || '').trim().toLowerCase()));
   const upcomingBookings = bookings.filter(b => b.date >= todayStr);
   const archivedBookings = bookings.filter(b => b.date < todayStr).slice().reverse();
 
@@ -64,6 +73,7 @@ const AdminScheduler = () => {
         return a.startMins - b.startMins;
       });
       setBookings(fetched);
+      await addMissingSlots(fetched.filter(b => b.date >= todayStr));
     } catch (error) { console.error("Error fetching bookings:", error); }
     setLoadingBookings(false);
   };
@@ -162,9 +172,12 @@ const AdminScheduler = () => {
   const handleCancelBooking = async (id) => {
     if (window.confirm("Are you sure you want to cancel this meeting? (This will permanently delete the slot)")) {
       try {
-        await deleteDoc(doc(db, 'bookings', id));
+        await cancelBooking(id);
         setBookings(bookings.filter(b => b.id !== id));
-      } catch (error) { console.error("Error deleting booking:", error); }
+      } catch (error) {
+        console.error("Error deleting booking:", error);
+        alert("That meeting couldn't be cancelled. Please try again.");
+      }
     }
   };
 
@@ -206,6 +219,7 @@ const AdminScheduler = () => {
               {upcomingBookings.map(booking => (
                 <div key={booking.id} className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex flex-col md:flex-row gap-4 justify-between hover:border-amber-400 transition-colors">
                   <div className="flex-1">
+                    {nameFor(booking) && <p className="font-black text-2xl text-slate-900 mb-2">{nameFor(booking)}</p>}
                     <div className="flex flex-wrap items-center gap-3 mb-2">
                       <span className="font-black text-xl text-slate-800">{booking.date}</span>
                       <span className="text-xs font-bold text-amber-800 bg-amber-100 px-3 py-1 rounded-full uppercase tracking-widest">{booking.timeString}</span>
@@ -214,7 +228,7 @@ const AdminScheduler = () => {
                     </div>
                     
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2 mt-4 text-sm">
-                      <p className="font-bold text-slate-700">Student: <span className="font-normal text-slate-600">{booking.studentEmail}</span></p>
+                      <p className="font-bold text-slate-700">Email: <span className="font-normal text-slate-600 break-all">{booking.studentEmail}</span></p>
                       <p className="font-bold text-slate-700">Block: <span className="font-normal text-slate-600">{booking.blockLabel}</span></p>
                     </div>
 
@@ -254,6 +268,7 @@ const AdminScheduler = () => {
               {archivedBookings.map(booking => (
                 <div key={booking.id} className="bg-slate-50 p-5 rounded-xl border border-slate-200 shadow-sm flex flex-col md:flex-row gap-4 justify-between opacity-80">
                   <div className="flex-1">
+                    {nameFor(booking) && <p className="font-black text-2xl text-slate-900 mb-2">{nameFor(booking)}</p>}
                     <div className="flex flex-wrap items-center gap-3 mb-2">
                       <span className="font-black text-xl text-slate-600">{booking.date}</span>
                       <span className="text-xs font-bold text-amber-800 bg-amber-100 px-3 py-1 rounded-full uppercase tracking-widest">{booking.timeString}</span>
@@ -263,7 +278,7 @@ const AdminScheduler = () => {
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2 mt-4 text-sm">
-                      <p className="font-bold text-slate-700">Student: <span className="font-normal text-slate-600">{booking.studentEmail}</span></p>
+                      <p className="font-bold text-slate-700">Email: <span className="font-normal text-slate-600 break-all">{booking.studentEmail}</span></p>
                       <p className="font-bold text-slate-700">Block: <span className="font-normal text-slate-600">{booking.blockLabel}</span></p>
                     </div>
 
@@ -301,7 +316,7 @@ const AdminScheduler = () => {
               <table className="w-full text-left">
                 <thead className="bg-slate-200 text-slate-600 uppercase text-xs tracking-wider">
                   <tr>
-                    <th className="p-4 font-black">Student Email</th>
+                    <th className="p-4 font-black">Student</th>
                     <th className="p-4 font-black">Role</th>
                     <th className="p-4 font-black">Assigned Tags</th>
                   </tr>
@@ -309,7 +324,10 @@ const AdminScheduler = () => {
                 <tbody className="divide-y divide-slate-200">
                   {students.map(student => (
                     <tr key={student.id} className="hover:bg-white transition-colors">
-                      <td className="p-4 font-bold text-slate-800">{student.email}</td>
+                      <td className="p-4 font-bold text-slate-800">
+                        {fullName(student) && <span className="block">{fullName(student)}</span>}
+                        <span className="text-sm font-normal text-slate-500">{student.email}</span>
+                      </td>
                       <td className="p-4"><span className="text-xs font-bold bg-slate-200 text-slate-600 px-2 py-1 rounded-full uppercase tracking-widest">{student.role}</span></td>
                       <td className="p-4 flex flex-wrap gap-2">
                         {AVAILABLE_TAGS.map(tag => {

@@ -1,5 +1,6 @@
 import React from 'react';
 import { BrowserRouter, Routes, Route, Link } from 'react-router-dom';
+import AdminGate from './admin/AdminGate';
 import AdminScheduler from './admin/AdminScheduler';
 import Scheduler from './Scheduler';
 
@@ -21,7 +22,7 @@ function App() {
             <Route path="/" element={<Scheduler />} />
             
             {/* 🔐 Admin Secret Portal */}
-            <Route path="/admin-secret-portal-scheduler" element={<AdminScheduler />} />
+            <Route path="/admin-secret-portal-scheduler" element={<AdminGate><AdminScheduler /></AdminGate>} />
           </Routes>
         </main>
         
